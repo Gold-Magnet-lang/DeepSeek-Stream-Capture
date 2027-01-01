@@ -1,0 +1,125 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <title>浏览器冒烟测试</title>
+  <script>
+    window.__DS_STREAM_CAPTURE_TEST__ = { noInit: false };
+
+    const events = [
+      ['ready', JSON.stringify({ request_message_id: 900, response_message_id: 901 })],
+      ['', JSON.stringify({
+        v: {
+          response: {
+            status: 'WIP',
+            quasi_status: 'WIP',
+            fragments: [
+              { type: 'THINK', content: '浏览器里的思考。' },
+              { type: 'RESPONSE', content: '浏览器里的回答，带有 **加粗** 和 `代码`。' },
+            ],
+          },
+        },
+      })],
+      ['', JSON.stringify({
+        v: [
+          { p: 'ban_regenerate', v: true },
+          { p: 'status', v: 'CONTENT_FILTER' },
+          { p: 'fragments', v: [{ type: 'TEMPLATE_RESPONSE', content: '你好，这个问题我暂时无法回答，让我们换个话题再聊聊吧。' }] },
+          { p: 'quasi_status', v: 'CONTENT_FILTER' },
+        ],
+      })],
+      ['close', '{}'],
+    ]
+      .map(([name, data]) => (name ? 'event: ' + name + '\n' : '') + 'data: ' + data + '\n\n')
+      .join('');
+    window.__HARNESS_SSE__ = events;
+
+    const realFetch = window.fetch;
+    window.fetch = async function (input) {
+      if (String(input).includes('/api/v0/chat/completion')) {
+        const bytes = new TextEncoder().encode(events);
+        const body = new ReadableStream({
+          start(controller) {
+            for (let index = 0; index < bytes.length; index += 37) {
+              controller.enqueue(bytes.subarray(index, index + 37));
+            }
+            controller.close();
+          },
+        });
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'text/event-stream; charset=utf-8' },
+        });
+      }
+      return realFetch.apply(this, arguments);
+    };
+
+    window.addEventListener('load', () => {
+      setTimeout(async () => {
+        try {
+          const response = await window.fetch('https://chat.deepseek.com/api/v0/chat/completion', {
+            method: 'POST',
+          });
+          window.__HARNESS_PAGE_TEXT__ = await response.text();
+        } catch (error) {
+          window.__HARNESS_PAGE_ERROR__ = String(error);
+        }
+      }, 80);
+
+      const deadline = Date.now() + 3500;
+      const timer = setInterval(() => {
+        const sink = window.__DS_STREAM_CAPTURE_TEST__;
+        const api = sink && sink.exports;
+        const host = document.getElementById('ds-stream-capture-root');
+        const resultElement = document.getElementById('result');
+        if (!resultElement) return;
+
+        if (
+          api &&
+          host &&
+          api.app.records.length === 1 &&
+          typeof window.__HARNESS_PAGE_TEXT__ === 'string'
+        ) {
+          clearInterval(timer);
+          const record = api.app.records[0];
+          const markdown = api.buildMarkdownForRecord(record);
+          const shadow = host.shadowRoot;
+          shadow.getElementById('fab').click();
+          resultElement.textContent = JSON.stringify({
+            records: api.app.records.length,
+            think: record.think,
+            answer: record.answer,
+            filtered: record.filtered,
+            recovered: record.recovered,
+            finalStatus: record.finalStatus,
+            title: record.title,
+            pageBodyUnchanged: window.__HARNESS_PAGE_TEXT__ === window.__HARNESS_SSE__,
+            markdownHasThink: markdown.includes('## 思考过程'),
+            markdownHasAnswer: markdown.includes('## 回答（过滤前原文）'),
+            markdownHasWarning: markdown.includes('网页端已触发内容过滤'),
+            markdownHasTemplateNote: markdown.includes('网页最终显示'),
+            panelOpen: shadow.getElementById('panel').hidden === false,
+            listItems: shadow.querySelectorAll('.item').length,
+            fabCount: shadow.getElementById('fab-count').textContent,
+          });
+        } else if (Date.now() > deadline) {
+          clearInterval(timer);
+          resultElement.textContent = JSON.stringify({
+            error: 'timeout',
+            hasApi: Boolean(api),
+            hasHost: Boolean(host),
+            records: api ? api.app.records.length : null,
+            pageTextReady: typeof window.__HARNESS_PAGE_TEXT__ === 'string',
+            pageError: window.__HARNESS_PAGE_ERROR__ || null,
+          });
+        }
+      }, 40);
+    });
+  </script>
+  <script src="deepseek-stream-capture.user.js"></script>
+</head>
+<body style="margin: 0; background: #f6f7f9">
+  <pre id="result">PENDING</pre>
+  <style>#result { display: none; }</style>
+</body>
+</html>
